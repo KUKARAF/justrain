@@ -16,6 +16,9 @@ concurrency:
 jobs:
   build:
     runs-on: ubuntu-latest
+    outputs:
+      version: ${{ steps.vars.outputs.version }}
+      prerelease: ${{ steps.vars.outputs.prerelease }}
     env:
       NDK_VERSION: "27.0.12077973"
       BUILD_TOOLS_VERSION: "34.0.0"
@@ -49,6 +52,28 @@ jobs:
             echo "prerelease=${PRERELEASE}"
             echo "asset_name=justrain-${VERSION}.apk"
           } >> "$GITHUB_OUTPUT"
+
+      - name: Release notes (tag body, else commits since previous tag)
+        # Shared by the Play upload (whatsnew) and the F-Droid changelog step.
+        # Both stores cap release notes at 500 chars.
+        if: steps.vars.outputs.prerelease == 'false'
+        run: |
+          set -euo pipefail
+          TAG="${{ steps.vars.outputs.tag_name }}"
+          BODY="$(git tag -l --format='%(contents:body)' "$TAG" | sed '/^\s*$/d')"
+          if [[ -n "$BODY" ]]; then
+            MSG="$BODY"
+          else
+            PREV_TAG="$(git tag --sort=-creatordate --merged HEAD | grep -E '\.[0-9]+\.[0-9]+$' | grep -v "^${TAG}\$" | head -n1 || true)"
+            if [[ -n "$PREV_TAG" ]]; then
+              MSG="$(git log "${PREV_TAG}..HEAD" --oneline --no-decorate | sed 's/^[0-9a-f]* //')"
+            else
+              MSG="Release ${TAG}."
+            fi
+          fi
+          mkdir -p "${RUNNER_TEMP}/play/whatsnew"
+          echo "$MSG" | head -c 500 > "${RUNNER_TEMP}/play/whatsnew/whatsnew-en-US"
+          cat "${RUNNER_TEMP}/play/whatsnew/whatsnew-en-US"
 
       - name: Setup JDK 17 (Temurin)
         uses: actions/setup-java@v4
@@ -176,18 +201,20 @@ jobs:
           if [[ -z "${AAB}" ]]; then
             echo "No AAB found:"; find src-tauri/gen/android -name '*.aab'; exit 1
           fi
-          OUT="${RUNNER_TEMP}/justrain-${{ steps.vars.outputs.version }}.aab"
+          mkdir -p "${RUNNER_TEMP}/play"
+          OUT="${RUNNER_TEMP}/play/justrain-${{ steps.vars.outputs.version }}.aab"
           cp "${AAB}" "${OUT}"
           echo "path=${OUT}" >> "$GITHUB_OUTPUT"
 
       - name: Upload AAB artifact (for Play Console)
         # Kept as a private workflow artifact (NOT attached to the public
         # GitHub Release): it is the Play upload bundle, retrieved with
-        # `gh run download <run-id> -n <name>` and uploaded to Play Console.
+        # `gh run download <run-id> -n <name>`. On release tags it also holds
+        # whatsnew/whatsnew-en-US, and the `play` job below uploads both.
         uses: actions/upload-artifact@v4
         with:
           name: justrain-aab-${{ steps.vars.outputs.version }}
-          path: ${{ steps.aab.outputs.path }}
+          path: ${{ runner.temp }}/play/
           if-no-files-found: error
           retention-days: 30
 
@@ -205,7 +232,7 @@ jobs:
       - name: Record F-Droid changelog entry
         # Only for real signed releases (tag pushes), not every branch push.
         # Writes fastlane/metadata/.../changelogs/<versionCode>.txt from the
-        # annotated tag body (see .tools/tag_and_push.sh) and commits it back
+        # release notes above (annotated tag body, see .tools/tag_and_push.sh) and commits it back
         # to main so F-Droid's build server picks up a per-version changelog.
         if: steps.vars.outputs.prerelease == 'false'
         run: |
@@ -215,19 +242,7 @@ jobs:
           CHANGELOG_DIR="fastlane/metadata/android/en-US/changelogs"
           OUT="$CHANGELOG_DIR/${VC}.txt"
 
-          # Tag body = everything after the first line of the annotated tag message.
-          BODY="$(git tag -l --format='%(contents:body)' "$TAG" | sed '/^\s*$/d')"
-
-          if [[ -n "$BODY" ]]; then
-            MSG="$BODY"
-          else
-            PREV_TAG="$(git tag --sort=-creatordate --merged HEAD | grep -E '\.[0-9]+\.[0-9]+$' | grep -v "^${TAG}\$" | head -n1 || true)"
-            if [[ -n "$PREV_TAG" ]]; then
-              MSG="$(git log "${PREV_TAG}..HEAD" --oneline --no-decorate | sed 's/^[0-9a-f]* //')"
-            else
-              MSG="Release ${TAG}."
-            fi
-          fi
+          MSG="$(cat "${RUNNER_TEMP}/play/whatsnew/whatsnew-en-US")"
 
           git config user.name "github-actions[bot]"
           git config user.email "github-actions[bot]@users.noreply.github.com"
@@ -235,8 +250,7 @@ jobs:
           git checkout -B main origin/main
 
           mkdir -p "$CHANGELOG_DIR"
-          # F-Droid changelogs are capped at 500 chars.
-          echo "$MSG" | head -c 500 > "$OUT"
+          echo "$MSG" > "$OUT"
 
           git add "$OUT"
           if git diff --cached --quiet -- "$OUT"; then
@@ -248,3 +262,59 @@ jobs:
           git push origin main
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+
+  play:
+    # Release tags on a commit that is on main -> Google Play (default: internal
+    # testing track). Production is a separate, approval-gated step: see
+    # .github/workflows/play-promote.yml and howto_publish_to_google_play.md.
+    needs: build
+    if: needs.build.outputs.prerelease == 'false' && vars.PLAY_PUBLISH != 'false'
+    runs-on: ubuntu-latest
+    environment: google-play
+    permissions:
+      contents: read
+    steps:
+      - name: Checkout (to check the tag is on main)
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: Preflight (tag on main, service account configured)
+        id: pre
+        run: |
+          set -euo pipefail
+          git fetch -q origin main
+          if ! git merge-base --is-ancestor "${GITHUB_SHA}" origin/main; then
+            echo "::warning::${GITHUB_REF_NAME} is not on main; skipping Google Play upload."
+            echo "go=false" >> "$GITHUB_OUTPUT"; exit 0
+          fi
+          if [[ -z "${PLAY_JSON}" ]]; then
+            echo "::warning::PLAY_SERVICE_ACCOUNT_JSON is not set; skipping Google Play upload (see howto_publish_to_google_play.md)."
+            echo "go=false" >> "$GITHUB_OUTPUT"; exit 0
+          fi
+          echo "go=true" >> "$GITHUB_OUTPUT"
+        env:
+          PLAY_JSON: ${{ secrets.PLAY_SERVICE_ACCOUNT_JSON }}
+
+      - name: Download AAB + release notes
+        if: steps.pre.outputs.go == 'true'
+        uses: actions/download-artifact@v4
+        with:
+          name: justrain-aab-${{ needs.build.outputs.version }}
+          path: play
+
+      - name: Upload to Google Play
+        if: steps.pre.outputs.go == 'true'
+        # Third-party action that receives the service-account key: pinned to
+        # the v1.1.5 commit, not the movable tag.
+        uses: r0adkll/upload-google-play@e738b9dd8f2476ea806d921b64aacd24f34515a5 # v1.1.5
+        with:
+          serviceAccountJsonPlainText: ${{ secrets.PLAY_SERVICE_ACCOUNT_JSON }}
+          packageName: page.osmosis.justrain
+          releaseFiles: play/*.aab
+          releaseName: ${{ needs.build.outputs.version }}
+          track: ${{ vars.PLAY_TRACK || 'internal' }}
+          # 'completed' rolls out to the track; use 'draft' while the app has
+          # never been published (Play rejects anything else for draft apps).
+          status: ${{ vars.PLAY_RELEASE_STATUS || 'completed' }}
+          whatsNewDirectory: play/whatsnew

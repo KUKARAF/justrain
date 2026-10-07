@@ -1,0 +1,53 @@
+name: Play promote
+
+# Manual: move the newest release on one Play track to another (typically
+# internal -> production) without rebuilding. Runs in the
+# `google-play-production` environment, so required reviewers set on that
+# environment must approve before anything reaches real users.
+
+on:
+  workflow_dispatch:
+    inputs:
+      from_track:
+        description: "Track to promote from"
+        type: choice
+        options: [internal, alpha, beta]
+        default: internal
+      to_track:
+        description: "Track to promote to"
+        type: choice
+        options: [production, beta, alpha]
+        default: production
+      user_fraction:
+        description: "Staged rollout fraction, e.g. 0.2 (empty = 100%)"
+        type: string
+        default: ""
+
+permissions:
+  contents: read
+
+jobs:
+  promote:
+    runs-on: ubuntu-latest
+    environment: google-play-production
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Install Play API client deps
+        run: pip install --quiet google-auth requests
+
+      - name: Promote
+        run: |
+          set -euo pipefail
+          ARGS=(--package page.osmosis.justrain --from-track "${FROM}" --to-track "${TO}")
+          if [[ -n "${FRACTION}" ]]; then ARGS+=(--user-fraction "${FRACTION}"); fi
+          python3 .github/scripts/play_promote.py "${ARGS[@]}"
+        env:
+          PLAY_SERVICE_ACCOUNT_JSON: ${{ secrets.PLAY_SERVICE_ACCOUNT_JSON }}
+          FROM: ${{ inputs.from_track }}
+          TO: ${{ inputs.to_track }}
+          FRACTION: ${{ inputs.user_fraction }}
