@@ -10,7 +10,9 @@ exact bundle testers already ran is what ships.
       --from-track internal --to-track production [--user-fraction 0.2]
 
 --user-fraction (0 < f < 1) makes it a staged rollout ("inProgress"); omit it
-for a full rollout ("completed"). Needs: pip install google-auth requests
+for a full rollout ("completed"). --dry-run does everything except commit (the
+edit is deleted), which checks the key, Play permissions and the source track
+without changing anything. Needs: pip install google-auth requests
 """
 import argparse
 import json
@@ -36,6 +38,7 @@ def main():
     ap.add_argument("--from-track", required=True)
     ap.add_argument("--to-track", required=True)
     ap.add_argument("--user-fraction", type=float)
+    ap.add_argument("--dry-run", action="store_true")
     a = ap.parse_args()
 
     if a.from_track == a.to_track:
@@ -66,8 +69,12 @@ def main():
 
     check(s.put(f"{base}/{edit}/tracks/{a.to_track}",
                 json={"track": a.to_track, "releases": [release]}))
-    check(s.post(f"{base}/{edit}:commit"))
-    print(f"Promoted {release['name']} (versionCodes {', '.join(release['versionCodes'])}) "
+    if a.dry_run:
+        check(s.delete(f"{base}/{edit}"))
+    else:
+        check(s.post(f"{base}/{edit}:commit"))
+    print(("[dry run] would promote" if a.dry_run else "Promoted")
+          + f" {release['name']} (versionCodes {', '.join(release['versionCodes'])}) "
           f"{a.from_track} -> {a.to_track} [{release['status']}"
           + (f" {a.user_fraction:.0%}" if a.user_fraction is not None else "") + "]")
 

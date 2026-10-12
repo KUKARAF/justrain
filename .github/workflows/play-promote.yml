@@ -22,6 +22,10 @@ on:
         description: "Staged rollout fraction, e.g. 0.2 (empty = 100%)"
         type: string
         default: ""
+      dry_run:
+        description: "Dry run: check key, permissions and track, change nothing"
+        type: boolean
+        default: true
 
 permissions:
   contents: read
@@ -45,9 +49,11 @@ jobs:
           set -euo pipefail
           ARGS=(--package page.osmosis.justrain --from-track "${FROM}" --to-track "${TO}")
           if [[ -n "${FRACTION}" ]]; then ARGS+=(--user-fraction "${FRACTION}"); fi
+          if [[ "${DRY_RUN}" == "true" ]]; then ARGS+=(--dry-run); fi
           python3 .github/scripts/play_promote.py "${ARGS[@]}"
         env:
           PLAY_SERVICE_ACCOUNT_JSON: ${{ secrets.PLAY_SERVICE_ACCOUNT_JSON }}
           FROM: ${{ inputs.from_track }}
           TO: ${{ inputs.to_track }}
           FRACTION: ${{ inputs.user_fraction }}
+          DRY_RUN: ${{ inputs.dry_run }}

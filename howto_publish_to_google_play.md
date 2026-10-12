@@ -113,6 +113,25 @@ App Signing re-signs with the app key.
   `PLAY_RELEASE_STATUS=draft` and finish that first release in Play Console.
   Remove the variable afterwards.
 
+## Testing the pipeline
+
+1. **Check the key without changing anything.** Go to Actions → **Play promote**
+   → Run workflow (branch `main`), with `internal` → `production` and **dry run
+   ticked** (the default). Approve the environment prompt. A green run printing
+   `[dry run] would promote …` proves the key, the API, the Play permissions,
+   and that the internal track has a release. The edit is deleted and nothing
+   changes. This needs at least one release already on the internal track.
+2. **Test the upload end to end.** Run `.tools/tag_and_push.sh minor "…"` on
+   `main`. The `play` job should upload the bundle to the internal track. It
+   shows up in Play Console → Testing → Internal testing, and testers get it
+   within minutes.
+   - To upload without rolling out, set `PLAY_RELEASE_STATUS=draft` first.
+     Then review and roll out the draft in Play Console.
+   - A tag is a real release: it also creates a GitHub Release and an F-Droid
+     changelog commit, so tag something worth shipping.
+3. **Promote for real.** Run Play promote again with dry run unticked, and
+   optionally with a `user_fraction` such as `0.2`.
+
 ## Still manual (Play Console only, or not worth automating)
 
 - **License testers** (Settings → License testing). Required for testing the
