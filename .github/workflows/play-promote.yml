@@ -37,12 +37,7 @@ jobs:
     steps:
       - uses: actions/checkout@v4
 
-      - uses: actions/setup-python@v5
-        with:
-          python-version: "3.12"
-
-      - name: Install Play API client deps
-        run: pip install --quiet google-auth requests
+      - uses: astral-sh/setup-uv@v6
 
       - name: Promote
         run: |
@@ -50,7 +45,7 @@ jobs:
           ARGS=(--package page.osmosis.justrain --from-track "${FROM}" --to-track "${TO}")
           if [[ -n "${FRACTION}" ]]; then ARGS+=(--user-fraction "${FRACTION}"); fi
           if [[ "${DRY_RUN}" == "true" ]]; then ARGS+=(--dry-run); fi
-          python3 .github/scripts/play_promote.py "${ARGS[@]}"
+          uv run --no-project --python 3.12 --with google-auth --with requests python .github/scripts/play_promote.py "${ARGS[@]}"
         env:
           PLAY_SERVICE_ACCOUNT_JSON: ${{ secrets.PLAY_SERVICE_ACCOUNT_JSON }}
           FROM: ${{ inputs.from_track }}
